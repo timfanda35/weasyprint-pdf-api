@@ -14,12 +14,6 @@ Get the latest version (main branch)
 docker pull ghcr.io/timfanda35/weasyprint-pdf-api:latest
 ```
 
-Or use specific version (recommended)
-
-```bash
-docker pull ghcr.io/timfanda35/weasyprint-pdf-api:1.2.0
-```
-
 ### Run Container
 
 Run with default port `8000`
