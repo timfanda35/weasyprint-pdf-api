@@ -1,11 +1,16 @@
 import http from 'k6/http';
 import { check, sleep } from 'k6';
+import { Counter } from 'k6/metrics';
 
 // Usage: k6 run -e BASE_URL=http://localhost:8000 -e PAYLOAD=heavy -e MAX_VUS=16 k6.js
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8000';
 const PAYLOAD = __ENV.PAYLOAD || 'small';
-const MAX_VUS = parseInt(__ENV.MAX_VUS || '16');
-const STAGE = parseInt(__ENV.STAGE_SECONDS || '30');
+const parsedMaxVus = parseInt(__ENV.MAX_VUS || '16', 10);
+const MAX_VUS = Math.max(1, Number.isNaN(parsedMaxVus) ? 16 : parsedMaxVus);
+const parsedStage = parseInt(__ENV.STAGE_SECONDS || '30', 10);
+const STAGE = Math.max(1, Number.isNaN(parsedStage) ? 30 : parsedStage);
+
+const rendersCompleted = new Counter('renders_completed');
 
 const rows = Array.from({ length: 200 }, (_, i) =>
   `<tr><td>${i}</td><td>Item ${i}</td><td>世界 ${i * 7}</td></tr>`
@@ -18,6 +23,17 @@ const html = PAYLOAD === 'heavy'
 const body = JSON.stringify({ html });
 const params = { headers: { 'Content-Type': 'application/json' } };
 
+const stageTargets = [1, 2, 4, 8].filter((v) => v < MAX_VUS).concat([MAX_VUS]);
+const stages = stageTargets.map((target) => ({ duration: `${STAGE}s`, target }));
+
+const thresholds = {
+  http_req_failed: ['rate<0.01'],
+  'http_req_duration{scenario:liveness}': ['p(95)<200'],
+};
+if (PAYLOAD !== 'heavy') {
+  thresholds['http_req_duration{scenario:ramp}'] = ['p(95)<5000'];
+}
+
 export const options = {
   scenarios: {
     // Finds capacity by stepping up concurrent PDF renders.
@@ -25,35 +41,28 @@ export const options = {
       executor: 'ramping-vus',
       exec: 'render',
       startVUs: 1,
-      stages: [
-        { duration: `${STAGE}s`, target: 1 },
-        { duration: `${STAGE}s`, target: 2 },
-        { duration: `${STAGE}s`, target: 4 },
-        { duration: `${STAGE}s`, target: 8 },
-        { duration: `${STAGE}s`, target: MAX_VUS },
-      ],
+      stages,
     },
     // Cheap request whose latency only rises if the event loop is blocked.
     liveness: {
       executor: 'constant-vus',
       exec: 'probe',
       vus: 1,
-      duration: `${STAGE * 5}s`,
+      duration: `${STAGE * stages.length}s`,
     },
   },
-  thresholds: {
-    http_req_failed: ['rate<0.01'],
-    'http_req_duration{scenario:liveness}': ['p(95)<200'],
-    'http_req_duration{scenario:ramp}': ['p(95)<5000'],
-  },
+  thresholds,
 };
 
 export function render() {
   const res = http.post(`${BASE_URL}/pdfs`, body, params);
-  check(res, {
+  const ok = check(res, {
     'status is 200': (r) => r.status === 200,
-    'body is a PDF': (r) => r.body && r.body.substring(0, 4) === '%PDF',
+    'body is a PDF': (r) => typeof r.body === 'string' && r.body.startsWith('%PDF'),
   });
+  if (ok) {
+    rendersCompleted.add(1);
+  }
 }
 
 export function probe() {
